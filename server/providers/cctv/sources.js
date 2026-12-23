@@ -56,6 +56,12 @@ import {
   CALGARY_DOWNTOWN,
   CALGARY_MAX_CATALOG_BYTES,
   CCTV_SOURCE_FETCH_TIMEOUT_MS,
+  TAIWAN_FREEWAY_CCTV_URL,
+  isTaiwanFreewayStreamUrl,
+  DEFAULT_TAIWAN_FREEWAY_MAX_SOURCES,
+  TAIWAN_FREEWAY_ANCHORS,
+  TAIWAN_FREEWAY_GROUND_ELEVATION_M,
+  TAIWAN_FREEWAY_MAX_CATALOG_BYTES,
 } from './constants.js';
 import {
   toFiniteNumber,
@@ -78,7 +84,10 @@ import {
   prioritizeSources,
 } from './normalize.js';
 import { directionToHeading } from '../../../src/data/directionText.js';
-import { readResponseJsonCapped } from '../common/http.js';
+import {
+  readResponseJsonCapped,
+  readCappedResponseText,
+} from '../common/http.js';
 /**
  * Fetch and parse Austin traffic camera records from the city Open Data portal.
  *
@@ -1589,6 +1598,176 @@ export async function loadCalgarySourcesFromOpenData() {
   } catch (error) {
     console.warn(
       '[CCTV] Calgary camera download error:',
+      error?.message || error,
+    );
+    return [];
+  }
+}
+
+/** Decode the handful of XML entities the NFB feed can contain in free text
+ * (road names, section labels). */
+function decodeTaiwanXmlEntities(text) {
+  return String(text || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/** First `<tag>...</tag>` text content within one flat XML block, entity-decoded. */
+function extractTaiwanXmlTag(block, tag) {
+  const match = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i'));
+  return match ? decodeTaiwanXmlEntities(match[1].trim()) : '';
+}
+
+/** NFB `RoadDirection` is a bare single-letter code (N/S/E/W); unlike the
+ * English travel-direction text other packs parse, it needs its own mapping. */
+function taiwanDirectionToHeading(code) {
+  switch (String(code || '').trim().toUpperCase()) {
+    case 'N':
+      return 0;
+    case 'E':
+      return 90;
+    case 'S':
+      return 180;
+    case 'W':
+      return 270;
+    default:
+      return NaN;
+  }
+}
+
+/**
+ * One `<CCTV>...</CCTV>` block from the NFB static-info XML -> one catalog
+ * source, or null. Every camera carries a numeric CCTVID, a PositionLon/
+ * PositionLat pair (lon-first, unlike this file's other lat/lon fields), and
+ * a VideoStreamURL live MJPEG feed pinned via isTaiwanFreewayStreamUrl.
+ *
+ * @param {string} block - Raw text between one pair of <CCTV> tags.
+ * @returns {?object}
+ */
+export function taiwanFreewayCameraToSource(block) {
+  const rawId = extractTaiwanXmlTag(block, 'CCTVID');
+  if (!rawId) return null;
+  const streamUrl = extractTaiwanXmlTag(block, 'VideoStreamURL');
+  if (!streamUrl || !isTaiwanFreewayStreamUrl(streamUrl)) return null;
+  const lon = toFiniteNumber(extractTaiwanXmlTag(block, 'PositionLon'));
+  const lat = toFiniteNumber(extractTaiwanXmlTag(block, 'PositionLat'));
+  if (!isPlausibleLatLon(lat, lon)) return null;
+
+  const roadName = extractTaiwanXmlTag(block, 'RoadName') || '國道';
+  const direction = extractTaiwanXmlTag(block, 'RoadDirection');
+  const mile = extractTaiwanXmlTag(block, 'LocationMile');
+  const sectionStart = extractTaiwanXmlTag(block, 'Start');
+  const sectionEnd = extractTaiwanXmlTag(block, 'End');
+
+  const heading = taiwanDirectionToHeading(direction);
+  const hasHeading = Number.isFinite(heading);
+  const cameraId = `tw-freeway-${rawId}`;
+  // LocationMile already reads "101K+040" — no unit to append.
+  const mileLabel = mile || '';
+  const sectionLabel =
+    sectionStart && sectionEnd ? `${sectionStart}→${sectionEnd}` : '';
+  const name =
+    [roadName, mileLabel, sectionLabel].filter(Boolean).join(' ') ||
+    `Taiwan Freeway ${rawId}`;
+
+  return {
+    id: cameraId,
+    name,
+    city: 'Taiwan',
+    cityId: 'taiwan-freeway',
+    provider: '交通部高速公路局 (Taiwan Freeway Bureau)',
+    lat,
+    lon,
+    headingDeg: hasHeading ? heading : fallbackHeadingFromId(cameraId),
+    headingConfidence: hasHeading ? 'high' : 'low',
+    pitchDeg: -18,
+    fovDeg: 52,
+    rangeM: 170,
+    mountHeightM: 9,
+    groundElevationM: TAIWAN_FREEWAY_GROUND_ELEVATION_M,
+    // Real live video, not a periodic still: the client's monitor-plane
+    // projection streams this continuously through /api/cctv/media/:id
+    // (mode 'mjpeg' in projection.js/frames.js — an <img> fed by the raw
+    // multipart stream, redrawn to canvas every animation frame, since
+    // MJPEG multipart is not a <video>-playable format). The camera-list
+    // thumbnail still uses the cheaper periodic /frame/:id single-JPEG path
+    // (isVideoFeedType('mjpeg') is false, same as every other still pack).
+    feedType: 'mjpeg',
+    url: streamUrl,
+    // No standalone still-frame endpoint upstream: the frame route extracts
+    // one JPEG out of this MJPEG multipart stream per request (media.js,
+    // sourceKind==='taiwan-freeway' branch in cctv.js) for thumbnails.
+    snapshotUrl: streamUrl,
+    sourceKind: 'taiwan-freeway',
+    license: '政府資料開放授權條款 (Taiwan Open Government Data License)',
+    credit: '交通部高速公路局「交通資料庫」',
+    code: cameraDisplayCode(`${roadName} ${mileLabel}`.trim() || rawId),
+  };
+}
+
+/**
+ * Fetch Taiwan National Freeway Bureau (國道) CCTV cameras: one keyless
+ * nationwide XML catalog. Parsed with a light regex block-splitter rather
+ * than a full XML parser — the feed is flat, well-formed, single-level
+ * <CCTV> records, matching this file's other feeds' minimal-dependency style.
+ *
+ * @returns {Promise<Array<object>>} Normalized camera source objects.
+ */
+export async function loadTaiwanFreewaySourcesFromOpenData() {
+  try {
+    const resp = await fetch(TAIWAN_FREEWAY_CCTV_URL, {
+      headers: {
+        Accept: 'application/xml, text/xml',
+        'User-Agent': 'gods-eye-view-cctv-proxy/1.0',
+      },
+      signal: AbortSignal.timeout(CCTV_SOURCE_FETCH_TIMEOUT_MS),
+    });
+    if (!resp.ok) {
+      console.warn(
+        '[CCTV] Taiwan freeway camera download failed:',
+        resp.status,
+      );
+      return [];
+    }
+    const { tooLarge, text } = await readCappedResponseText(
+      resp,
+      TAIWAN_FREEWAY_MAX_CATALOG_BYTES,
+    );
+    if (tooLarge || !text) {
+      console.warn('[CCTV] Taiwan freeway catalog too large or empty');
+      return [];
+    }
+    const blocks = text.match(/<CCTV>[\s\S]*?<\/CCTV>/g) || [];
+    const seen = new Set();
+    const cameras = [];
+    for (const block of blocks) {
+      const camera = taiwanFreewayCameraToSource(block);
+      if (!camera || seen.has(camera.id)) continue;
+      seen.add(camera.id);
+      cameras.push(camera);
+    }
+    const maxRaw = Number(
+      process.env.CCTV_TAIWAN_MAX_SOURCES ||
+        DEFAULT_TAIWAN_FREEWAY_MAX_SOURCES,
+    );
+    const maxCount = Number.isFinite(maxRaw)
+      ? Math.max(8, Math.min(2000, Math.floor(maxRaw)))
+      : DEFAULT_TAIWAN_FREEWAY_MAX_SOURCES;
+    const prioritized = prioritizeSources(
+      cameras,
+      maxCount,
+      TAIWAN_FREEWAY_ANCHORS,
+    );
+    console.log(
+      `[CCTV] Loaded Taiwan freeway camera sources: ${cameras.length} (using nearest ${prioritized.length})`,
+    );
+    return prioritized;
+  } catch (error) {
+    console.warn(
+      '[CCTV] Taiwan freeway camera download error:',
       error?.message || error,
     );
     return [];

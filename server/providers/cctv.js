@@ -9,6 +9,7 @@ import {
   proxyMediaResponse,
   fetchCctvImageFromUpstream,
   fetchTxdotSnapshot,
+  fetchTaiwanFreewaySnapshot,
   fetchCctvMediaUpstream,
   watchDownstreamClose,
 } from './cctv/media.js';
@@ -62,13 +63,23 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
   /** Snapshot all camera health entries as an array. */
   const listHealth = () => Array.from(health.values());
 
+  /**
+   * A continuously-open feed (as opposed to a URL fetched fresh per request):
+   * either <video>-playable (mp4/hls/webm) or a raw MJPEG multipart stream,
+   * which the client instead renders through an always-connected <img> drawn
+   * to canvas every animation frame (mode 'mjpeg' in projection.js/frames.js,
+   * since MJPEG multipart is not something a <video> element can play).
+   */
+  const isStreamingFeedType = (feedType) =>
+    isVideoFeedType(feedType) || feedType === 'mjpeg';
+
   /** Build a JSON payload describing stream info (feedType, URLs) for a camera. */
   const buildStreamPayload = (source, cameraId) => {
     const feedType = normalizeFeedType(source?.feedType || 'image');
     return {
       id: cameraId,
       feedType,
-      mediaUrl: isVideoFeedType(feedType)
+      mediaUrl: isStreamingFeedType(feedType)
         ? `/api/cctv/media/${encodeURIComponent(cameraId)}`
         : null,
       frameUrl: `/api/cctv/frame/${encodeURIComponent(cameraId)}`,
@@ -270,11 +281,13 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
               return;
             }
 
+            const streaming = isStreamingFeedType(feedType);
             if (
-              isVideoFeedType(feedType) &&
+              streaming &&
               !(
                 contentType.startsWith('video/') ||
-                contentType.includes('mpegurl')
+                contentType.includes('mpegurl') ||
+                contentType.includes('multipart/x-mixed-replace')
               )
             ) {
               setHealth(cameraId, {
@@ -286,18 +299,16 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
             } else {
               setHealth(cameraId, {
                 status: 'ok',
-                sourceKind: isVideoFeedType(feedType) ? 'live' : 'snapshot',
+                sourceKind: streaming ? 'live' : 'snapshot',
                 label: source?.provider || 'Configured source',
-                message: isVideoFeedType(feedType)
+                message: streaming
                   ? 'Live stream connected'
                   : 'Snapshot feed connected',
               });
             }
 
             await proxyMediaResponse(res, upstream, {
-              sourceHeader: isVideoFeedType(feedType)
-                ? 'live-media'
-                : 'upstream-image',
+              sourceHeader: streaming ? 'live-media' : 'upstream-image',
             });
             return;
           } catch (error) {
@@ -360,7 +371,9 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
         const upstreamImage =
           source?.sourceKind === 'txdot-its'
             ? await fetchTxdotSnapshot(upstreamCandidate)
-            : await fetchCctvImageFromUpstream(upstreamCandidate);
+            : source?.sourceKind === 'taiwan-freeway'
+              ? await fetchTaiwanFreewaySnapshot(upstreamCandidate)
+              : await fetchCctvImageFromUpstream(upstreamCandidate);
         if (upstreamImage?.ok) {
           setHealth(cameraId, {
             status: 'ok',

@@ -259,6 +259,14 @@ export const DATA_CREDITS = [
       '(<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>)',
   },
   {
+    key: 'taiwan-freeway-cctv',
+    html:
+      'CCTV cameras &amp; frames (Taiwan National Freeways): ' +
+      '交通部高速公路局「交通資料庫」 — ' +
+      '<a href="https://tisvcloud.freeway.gov.tw/" target="_blank" rel="noopener">Taiwan Freeway Bureau (NFB) open data</a> ' +
+      '(政府資料開放授權條款 — Taiwan Open Government Data License)',
+  },
+  {
     key: 'telegeography',
     html:
       'Submarine cables: © TeleGeography — ' +

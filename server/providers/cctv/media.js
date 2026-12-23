@@ -7,6 +7,7 @@ import {
   CCTV_MEDIA_MAX_BODY_BYTES,
   NSW_IMAGE_ORIGIN,
   NSW_IMAGE_USER_AGENT,
+  isTaiwanFreewayStreamUrl,
 } from './constants.js';
 /**
  * Generate a synthetic SVG billboard image for a CCTV camera placeholder.
@@ -374,6 +375,94 @@ export async function fetchTxdotSnapshot(
     if (body[0] !== 0xff || body[1] !== 0xd8 || body[2] !== 0xff) return null;
     return { ok: true, body, contentType: 'image/jpeg' };
   } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+    controller.abort();
+  }
+}
+
+/**
+ * Fetch and extract one JPEG frame out of a Taiwan National Freeway Bureau
+ * live MJPEG stream (cctvn.freeway.gov.tw, `multipart/x-mixed-replace`).
+ *
+ * The NFB feed publishes no separate still-frame endpoint — only the
+ * continuous stream — so the frame route opens it, reads bytes only until one
+ * full JPEG (SOI 0xFFD8 .. EOI 0xFFD9) has arrived, then cancels the upstream
+ * connection rather than holding it open per snapshot request. Mirrors
+ * fetchTxdotSnapshot's origin/path pin: only ever called for a URL this
+ * proxy's own Taiwan loader produced, but pinned again here as defense in
+ * depth against a future caller passing an arbitrary URL through.
+ *
+ * @param {string} url - Server-registered upstream MJPEG stream URL.
+ * @param {object} [options]
+ * @param {typeof fetch} [options.fetchImpl=fetch] - Fetch implementation.
+ * @param {number} [options.timeoutMs=CCTV_FRAME_FETCH_TIMEOUT_MS] - Abort timeout.
+ * @param {number} [options.maxBytes=CCTV_FRAME_MAX_BODY_BYTES] - Read cap while
+ *   searching for a complete frame.
+ * @returns {Promise<{ok:true,body:Buffer,contentType:string}|null>}
+ */
+export async function fetchTaiwanFreewaySnapshot(
+  url,
+  {
+    fetchImpl = fetch,
+    timeoutMs = CCTV_FRAME_FETCH_TIMEOUT_MS,
+    maxBytes = CCTV_FRAME_MAX_BODY_BYTES,
+  } = {},
+) {
+  if (!url || !isTaiwanFreewayStreamUrl(url)) {
+    return null;
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    controller.abort(
+      new DOMException(
+        'Taiwan freeway upstream frame fetch timed out',
+        'TimeoutError',
+      ),
+    );
+  }, timeoutMs);
+  const closeUpstream = (upstream) => {
+    try {
+      const cancelled = upstream?.body?.cancel?.();
+      if (typeof cancelled?.catch === 'function') cancelled.catch(() => {});
+    } catch {
+      /* already closed */
+    }
+  };
+  let upstream;
+  try {
+    upstream = await fetchImpl(url, {
+      headers: { 'User-Agent': 'gods-eye-view-cctv-proxy/1.0' },
+      signal: controller.signal,
+    });
+    if (!upstream.ok || !upstream.body) return null;
+    if (typeof upstream.body[Symbol.asyncIterator] !== 'function') {
+      return null;
+    }
+
+    let buffer = Buffer.alloc(0);
+    let soiIndex = -1;
+    for await (const chunk of upstream.body) {
+      buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
+      if (buffer.length > maxBytes) {
+        closeUpstream(upstream);
+        return null;
+      }
+      if (soiIndex < 0) soiIndex = buffer.indexOf(Buffer.from([0xff, 0xd8]));
+      if (soiIndex < 0) continue;
+      const eoiIndex = buffer.indexOf(
+        Buffer.from([0xff, 0xd9]),
+        soiIndex + 2,
+      );
+      if (eoiIndex < 0) continue;
+      const body = buffer.subarray(soiIndex, eoiIndex + 2);
+      closeUpstream(upstream);
+      return { ok: true, body: Buffer.from(body), contentType: 'image/jpeg' };
+    }
+    return null;
+  } catch {
+    if (upstream) closeUpstream(upstream);
     return null;
   } finally {
     clearTimeout(timeoutId);

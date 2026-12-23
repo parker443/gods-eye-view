@@ -16,6 +16,31 @@ export function createProjection({
   const { holdContinuousRender, releaseContinuousRender } = services.render;
 
   /**
+   * Off-screen but genuinely rendered (not display:none) host for the mjpeg
+   * mode's streaming <img> elements. A detached `new Image()` decodes its
+   * FIRST multipart part fine (onload fires once, same as image mode's
+   * single-shot loads), but a live multipart/x-mixed-replace connection only
+   * keeps repainting LATER parts into an element the browser is actually
+   * treating as visible/rendered content — an element never attached to the
+   * document stops updating after that first frame, which is exactly "the
+   * picture is still frozen" (observed 2026-09-16). Kept at 1x1px, fully
+   * transparent, and off the visible canvas so nothing is ever shown to the
+   * user; only its decoded pixels are ever read, via ctx.drawImage.
+   */
+  let mjpegStreamHost = null;
+  function getMjpegStreamHost() {
+    if (mjpegStreamHost && mjpegStreamHost.isConnected) return mjpegStreamHost;
+    const host = document.createElement('div');
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText =
+      'position:absolute;left:-99999px;top:-99999px;width:1px;height:1px;' +
+      'overflow:hidden;opacity:0;pointer-events:none;';
+    document.body.appendChild(host);
+    mjpegStreamHost = host;
+    return host;
+  }
+
+  /**
    * Build the protected label associated with one active monitor plane.
    * @param {{cameraId: string, name: string, position: Cesium.Cartesian3|Function}} input
    * @returns {Object} Shared-host presentation entry.
@@ -176,7 +201,11 @@ export function createProjection({
     const ctx = canvas.getContext('2d', { alpha: true });
 
     const feedType = parts.model.normalizeFeedType(record.camera.feedType);
-    const mode = parts.model.isVideoFeedType(feedType) ? 'video' : 'image';
+    const mode = parts.model.isVideoFeedType(feedType)
+      ? 'video'
+      : parts.model.isMjpegStreamFeedType(feedType)
+        ? 'mjpeg'
+        : 'image';
     const runtime = {
       mode,
       canvas,
@@ -224,6 +253,25 @@ export function createProjection({
         video.play().catch(() => {});
       });
       runtime.video = video;
+    } else if (mode === 'mjpeg') {
+      // A raw MJPEG multipart stream: no <video> element can play it, but an
+      // <img> whose src IS the stream renders it live natively (the browser
+      // keeps decoding replacement parts into the same element with no
+      // further JS). The src is set ONCE here (and again on reconnect in
+      // pauseInactiveProjectionFeeds), unlike image mode's periodic re-poll.
+      // frames.js draws this element into the canvas every animation frame.
+      const img = new Image();
+      img.decoding = 'async';
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        runtime.imageReady = true;
+      };
+      img.onerror = () => {
+        runtime.imageReady = false;
+      };
+      getMjpegStreamHost().appendChild(img);
+      img.src = parts.frames.mediaUrlFor(record.camera);
+      runtime.image = img;
     } else {
       const img = new Image();
       img.decoding = 'async';
@@ -293,6 +341,13 @@ export function createProjection({
       runtime.video.removeAttribute('src');
       runtime.video.load();
     }
+    if (runtime.mode === 'mjpeg' && runtime.image) {
+      // Drop the open multipart connection rather than leaving it fetching
+      // in the background for a camera nobody is looking at any more, and
+      // detach it from the hidden host (see getMjpegStreamHost).
+      runtime.image.removeAttribute('src');
+      runtime.image.remove();
+    }
     if (runtime.planeEntity && layerState._viewer) {
       layerState._viewer.entities.remove(runtime.planeEntity);
       runtime.planeEntity = null;
@@ -357,15 +412,30 @@ export function createProjection({
 
   function pauseInactiveProjectionFeeds(activeId) {
     for (const record of layerState._records) {
-      if (!record.projection?.video) continue;
-      if (
+      const runtime = record.projection;
+      if (!runtime) continue;
+      const shouldRun =
         record.camera.id === activeId &&
         layerState._enabled &&
-        layerState._showProjection
-      ) {
-        record.projection.video.play().catch(() => {});
-      } else {
-        record.projection.video.pause();
+        layerState._showProjection;
+      if (runtime.video) {
+        if (shouldRun) runtime.video.play().catch(() => {});
+        else runtime.video.pause();
+        continue;
+      }
+      if (runtime.mode === 'mjpeg' && runtime.image) {
+        // A paused <video> keeps its buffer without re-fetching; an <img>
+        // has no such pause, so going inactive drops the open multipart
+        // connection outright and becoming active again reopens it.
+        if (shouldRun) {
+          if (!runtime.image.getAttribute('src')) {
+            runtime.imageReady = false;
+            runtime.image.src = parts.frames.mediaUrlFor(record.camera);
+          }
+        } else if (runtime.image.getAttribute('src')) {
+          runtime.image.removeAttribute('src');
+          runtime.imageReady = false;
+        }
       }
     }
   }

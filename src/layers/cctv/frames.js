@@ -308,6 +308,41 @@ export function createFrames({ state: layerState, services, parts, source }) {
       return;
     }
 
+    if (runtime.mode === 'mjpeg') {
+      const img = runtime.image;
+      if (
+        img &&
+        runtime.imageReady &&
+        img.naturalWidth > 0 &&
+        img.naturalHeight > 0
+      ) {
+        runtime.ctx.clearRect(
+          0,
+          0,
+          PROJECTION_CANVAS_WIDTH,
+          PROJECTION_CANVAS_HEIGHT,
+        );
+        runtime.ctx.drawImage(
+          img,
+          0,
+          0,
+          PROJECTION_CANVAS_WIDTH,
+          PROJECTION_CANVAS_HEIGHT,
+        );
+        // A continuous live source has no meaningful "unchanged frame" —
+        // unlike image mode's signature dedup (built for a still that
+        // republishes unchanged between 10s polls), every tick here is
+        // genuinely new content, so just bump the stamp. The actual
+        // Cesium texture upload stays throttled to <=1Hz by
+        // refreshProjectionTextures below; this only marks the canvas dirty.
+        runtime.canvasStamp = (runtime.canvasStamp || 0) + 1;
+        runtime.lastPlaceholderPaintAt = 0;
+        return;
+      }
+      paintPlaceholderThrottled(record, runtime, health);
+      return;
+    }
+
     refreshProjectionImage(record);
     if (runtime.image && runtime.imageReady) {
       if (runtime.drawnImageStamp !== runtime.imageStamp) {

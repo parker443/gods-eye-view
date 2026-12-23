@@ -96,6 +96,21 @@ export function createModel({ state: layerState, services, parts, source }) {
   }
 
   /**
+   * Returns true for a continuous MJPEG multipart stream — real live video,
+   * but not a format a <video> element can play. projection.js instead opens
+   * it as an always-connected <img> and frames.js redraws it to the monitor
+   * plane's canvas every animation frame, distinct both from a
+   * <video>-playable feed (isVideoFeedType) and from a periodically-polled
+   * still (plain 'image', the default for every other CCTV pack).
+   * @param {string} feedType
+   * @returns {boolean}
+   */
+
+  function isMjpegStreamFeedType(feedType) {
+    return feedType === 'mjpeg';
+  }
+
+  /**
    * Coerces a value to a finite number or returns the fallback.
    * @param {*} value
    * @param {number} [fallback=NaN]
@@ -546,6 +561,7 @@ export function createModel({ state: layerState, services, parts, source }) {
     angularDeltaAbs,
     normalizeFeedType,
     isVideoFeedType,
+    isMjpegStreamFeedType,
     safeNumber,
     headingFromId,
     quantize,

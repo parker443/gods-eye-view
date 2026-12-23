@@ -236,6 +236,64 @@ export const CALGARY_DOWNTOWN = { lat: 51.0461, lon: -114.0626 };
  * body cannot be buffered without limit. */
 export const CALGARY_MAX_CATALOG_BYTES = 4 * 1024 * 1024;
 
+/**
+ * Taiwan National Freeway Bureau (交通部高速公路局 / NFB) CCTV static info feed:
+ * one keyless nationwide XML catalog (tisvcloud open-data portal), refreshed
+ * daily upstream. Every camera's `VideoStreamURL` is a live MJPEG multipart
+ * stream on cctvn.freeway.gov.tw — there is no separate still-frame endpoint,
+ * so the frame route extracts one JPEG out of that stream per request
+ * (fetchTaiwanFreewaySnapshot in media.js) instead of fetching a static URL.
+ * Published under Taiwan's 政府資料開放授權條款 (free for any purpose,
+ * excluding patent/trademark); redistribution credits 交通部高速公路局
+ * 「交通資料庫」.
+ */
+export const TAIWAN_FREEWAY_CCTV_URL =
+  'https://tisvcloud.freeway.gov.tw/history/motc20/CCTV.xml';
+/**
+ * Live NFB camera streams are served from several *.freeway.gov.tw hosts
+ * (cctvn, cctvn5, cctvc, cctvs observed 2026-09-16, all MJPEG at slightly
+ * different paths) — never a single fixed origin. This pins the XML-supplied
+ * VideoStreamURL to that exact hostname suffix, over HTTPS, before it is
+ * ever fetched (sources.js at load time, media.js again at request time), so
+ * a look-alike host or the stray non-NFB record the feed occasionally
+ * carries (e.g. a Provincial Highway Bureau thb.gov.tw camera) is excluded.
+ */
+const TAIWAN_FREEWAY_HOST_SUFFIX = '.freeway.gov.tw';
+export function isTaiwanFreewayStreamUrl(url) {
+  try {
+    const parsed = new URL(String(url));
+    if (parsed.protocol !== 'https:') return false;
+    return (
+      parsed.hostname === 'freeway.gov.tw' ||
+      parsed.hostname.endsWith(TAIWAN_FREEWAY_HOST_SUFFIX)
+    );
+  } catch {
+    return false;
+  }
+}
+export const DEFAULT_TAIWAN_FREEWAY_MAX_SOURCES = 300;
+/** Prioritization anchors: the major metro nodes strung along the national
+ * freeway network (國道1號 Sun Yat-sen Fwy, 國道3號 Formosa Fwy, …), so a cap
+ * keeps a west-coast-spanning spread instead of clustering wherever the XML
+ * happens to list cameras first. */
+export const TAIWAN_FREEWAY_ANCHORS = [
+  { lat: 25.0478, lon: 121.5319 }, // Taipei
+  { lat: 24.9036, lon: 121.2246 }, // Taoyuan
+  { lat: 24.8138, lon: 120.9675 }, // Hsinchu
+  { lat: 24.1477, lon: 120.6736 }, // Taichung
+  { lat: 23.48, lon: 120.4491 }, // Chiayi
+  { lat: 22.9997, lon: 120.2270 }, // Tainan
+  { lat: 22.6273, lon: 120.3014 }, // Kaohsiung
+];
+/** Ground-elevation prior, metres: the freeway network runs mostly through
+ * the western lowland corridor; the client's ground snap corrects mountain
+ * sections (e.g. 國道5號 through Pingling). */
+export const TAIWAN_FREEWAY_GROUND_ELEVATION_M = 30;
+/** Hard ceiling on the fetched XML catalog body. The nationwide feed is a few
+ * MB of flat XML; this only exists so an unbounded upstream can't be buffered
+ * without limit. */
+export const TAIWAN_FREEWAY_MAX_CATALOG_BYTES = 8 * 1024 * 1024;
+
 /** Camera CATALOGS change rarely; 15 min keeps multi-megabyte upstream list refetches (Austin rows.json + 4 Caltrans districts + TfL + Ontario 511) infrequent. Frames are fetched per-request and are unaffected. */
 export const CCTV_SOURCE_CACHE_MS = 15 * 60 * 1000;
 /** Per-provider catalog-fetch timeout. Bounds the worst-case refresh so one

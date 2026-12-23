@@ -1,6 +1,7 @@
 import {
   _clearCctvFrame,
   _queueCctvFrame,
+  _queueCctvStream,
   _settleCctvFrame,
   _syncCctvSourceBadge,
 } from './cctvFrames.js';
@@ -62,6 +63,9 @@ export class CctvControls {
   }
   _queueCctvFrame(...args) {
     return _queueCctvFrame.call(this, ...args);
+  }
+  _queueCctvStream(...args) {
+    return _queueCctvStream.call(this, ...args);
   }
   _settleCctvFrame(...args) {
     return _settleCctvFrame.call(this, ...args);

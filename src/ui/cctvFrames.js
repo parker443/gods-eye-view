@@ -6,14 +6,78 @@ export function _clearCctvFrame() {
   }
   this._cctvFramePreloader = null;
   if (this._cctvFrame) {
+    // Drop any live-stream handlers too (_queueCctvStream), or a stale one
+    // could still fire onload/onerror against the panel after it clears.
+    this._cctvFrame.onload = null;
+    this._cctvFrame.onerror = null;
     this._cctvFrame.classList.remove('active');
     this._cctvFrame.removeAttribute('src');
     this._cctvFrame.dataset.cameraId = '';
     this._cctvFrame.dataset.currentSrc = '';
+    this._cctvFrame.dataset.streamSrc = '';
     this._cctvFrame.dataset.loading = '';
     this._cctvFrame.dataset.error = '';
   }
   this._cctvFrameWrap?.classList.remove('loading', 'has-frame');
+}
+
+/**
+ * Opens the panel preview as a continuous live stream instead of the
+ * periodic single-JPEG poll _queueCctvFrame does. Used for feedType 'mjpeg'
+ * cameras (Taiwan National Freeway): the same <img id="cctv-frame"> element
+ * the static path uses, but src is set ONCE per camera/URL and never reset
+ * on a timer — unlike the monitor-plane's mjpeg mode (projection.js), this
+ * element is already live in the page template, so the browser keeps
+ * decoding later multipart parts into it with no extra plumbing needed.
+ * @param {string} src - The camera's /api/cctv/media/:id URL.
+ * @param {string} cameraId
+ */
+
+export function _queueCctvStream(src, cameraId) {
+  if (this.destroyed || !this._cctvFrame || !src) return;
+  const already =
+    this._cctvFrame.dataset.cameraId === cameraId &&
+    this._cctvFrame.dataset.streamSrc === src;
+  if (already) return;
+
+  this._cctvFrameRequestToken += 1;
+  if (this._cctvFramePreloader) {
+    this._cctvFramePreloader.onload = null;
+    this._cctvFramePreloader.onerror = null;
+    this._cctvFramePreloader = null;
+  }
+
+  this._cctvFrame.classList.remove('active');
+  this._cctvFrameWrap?.classList.remove('has-frame');
+  this._cctvFrame.dataset.cameraId = cameraId;
+  this._cctvFrame.dataset.currentSrc = src;
+  this._cctvFrame.dataset.streamSrc = src;
+  this._cctvFrame.dataset.loading = 'true';
+  this._cctvFrame.dataset.error = '';
+  this._cctvFrameWrap?.classList.add('loading');
+
+  this._cctvFrame.onload = () => {
+    if (this.destroyed || this._cctvFrame.dataset.streamSrc !== src) return;
+    this._cctvFrame.dataset.loading = '';
+    this._cctvFrame.dataset.error = '';
+    this._cctvFrame.classList.add('active');
+    this._cctvFrameWrap?.classList.remove('loading');
+    this._cctvFrameWrap?.classList.add('has-frame');
+    this._syncCctvSourceBadge(
+      this._cctvState?.activeCamera,
+      !!this._cctvState?.enabled && !!this.actions.isEnabled(),
+    );
+  };
+  this._cctvFrame.onerror = () => {
+    if (this.destroyed || this._cctvFrame.dataset.streamSrc !== src) return;
+    this._cctvFrame.dataset.loading = '';
+    this._cctvFrame.dataset.error = 'true';
+    this._syncCctvSourceBadge(
+      this._cctvState?.activeCamera,
+      !!this._cctvState?.enabled && !!this.actions.isEnabled(),
+    );
+  };
+  this._cctvFrame.src = src;
 }
 
 export function _queueCctvFrame(src, cameraId, cameraChanged) {

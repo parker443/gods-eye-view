@@ -165,23 +165,35 @@ export function _renderCctvState(state) {
   }
 
   if (this._cctvFrame) {
-    const nextSrc = enabled ? activeCamera?.frameUrl : null;
-    const nextCameraId = enabled ? activeCamera?.id || '' : '';
-    const cameraChanged = this._cctvFrame.dataset.cameraId !== nextCameraId;
-    const frameLoading = this._cctvFrame.dataset.loading === 'true';
-    // A same-camera refresh waits for the current image to settle. Replacing
-    // src every 10 seconds can cancel a slow but healthy decode forever and
-    // leave SNAPSHOT · OK beside a blank/loading preview. Camera changes are
-    // immediate so navigation never waits on the prior camera's request.
-    if (
-      nextSrc &&
-      (cameraChanged ||
-        (!frameLoading && this._cctvFrame.dataset.currentSrc !== nextSrc))
-    ) {
-      this._queueCctvFrame(nextSrc, nextCameraId, cameraChanged);
-    }
-    if (!nextSrc) {
+    // A continuous feed (Taiwan freeway MJPEG today) opens the panel preview
+    // as a live stream — src set once, never reset on the poll timer — same
+    // <img> element, just a different path (_queueCctvStream vs the periodic
+    // single-JPEG _queueCctvFrame below).
+    const streaming =
+      enabled && !!activeCamera && activeCamera.feedType === 'mjpeg';
+    if (streaming && activeCamera.mediaUrl) {
+      this._queueCctvStream(activeCamera.mediaUrl, activeCamera.id || '');
+    } else if (!enabled || !activeCamera) {
       this._clearCctvFrame();
+    } else {
+      const nextSrc = activeCamera.frameUrl;
+      const nextCameraId = activeCamera.id || '';
+      const cameraChanged = this._cctvFrame.dataset.cameraId !== nextCameraId;
+      const frameLoading = this._cctvFrame.dataset.loading === 'true';
+      // A same-camera refresh waits for the current image to settle. Replacing
+      // src every 10 seconds can cancel a slow but healthy decode forever and
+      // leave SNAPSHOT · OK beside a blank/loading preview. Camera changes are
+      // immediate so navigation never waits on the prior camera's request.
+      if (
+        nextSrc &&
+        (cameraChanged ||
+          (!frameLoading && this._cctvFrame.dataset.currentSrc !== nextSrc))
+      ) {
+        this._queueCctvFrame(nextSrc, nextCameraId, cameraChanged);
+      }
+      if (!nextSrc) {
+        this._clearCctvFrame();
+      }
     }
   }
 
